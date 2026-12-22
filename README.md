@@ -163,16 +163,13 @@ Daily-NYT/
 
 ### Custom Domain Setup
 
-By default the CloudFront distribution is created without a custom domain, and `nyt.lachlanteale.com` keeps pointing at API Gateway. The stack output `CacheDistributionDomain` is the CloudFront domain serving the cached JPEG.
+`nyt.lachlanteale.com` is attached to the CloudFront distribution through the `CertificateArn` parameter in `samconfig.toml` (an ACM certificate in `us-east-1`). Deploying without it creates the distribution with no custom domain.
 
-To move the domain to CloudFront:
+To attach a domain to a new distribution:
 
-1. Request an ACM certificate for `nyt.lachlanteale.com` in `us-east-1` and validate it.
-2. Remove the existing API Gateway custom domain for `nyt.lachlanteale.com`. An edge-optimised API Gateway domain holds the name on its own CloudFront distribution, and a name can only be attached to one distribution at a time.
-3. Deploy with the certificate: `sam deploy --parameter-overrides CertificateArn=<arn>` (add the same flag to the deploy step in `.github/workflows/deploy.yml`).
-4. Point the DNS record for `nyt.lachlanteale.com` at the `CacheDistributionDomain` output.
-
-The domain is unavailable between steps 2 and 4.
+1. Deploy once without `CertificateArn` and note the `CacheDistributionDomain` output.
+2. Point the DNS record for the domain at that output. CloudFront refuses to attach a name whose DNS still points at another distribution.
+3. Deploy again with `CertificateArn` set.
 
 ### Environment Variables
 
