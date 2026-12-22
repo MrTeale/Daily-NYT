@@ -8,8 +8,6 @@ The front page is rendered once when it is published and cached, so a request ne
 
 1. A scheduled Lambda (`handler.refresh`) runs every 15 minutes. If the newest available edition is not in the cache yet, it fetches the PDF, converts it to JPEG and writes it to S3. Once that edition is cached, each run is a single S3 `HEAD` and exits.
 2. CloudFront serves the JPEG from S3.
-3. The original API Gateway endpoint (`handler.main`) still works. It returns the cached JPEG from S3 and only renders one itself if the cache is empty.
-
 If NYT is slow or unavailable, the last good front page keeps being served.
 
 This application uses:
@@ -17,7 +15,6 @@ This application uses:
 - **EventBridge schedule** - Runs the refresh Lambda every 15 minutes
 - **S3** - Holds the cached JPEG (`frontpage.jpg`)
 - **CloudFront** - Serves the cached JPEG
-- **API Gateway** - REST API endpoint that serves the same cached JPEG
 - **Lambda Layer** - Poppler library for PDF processing
 - **Custom Domain** - nyt.lachlanteale.com
 
@@ -57,11 +54,8 @@ sam build --use-container
 ### Test Locally
 
 ```bash
-# Start local API Gateway
-sam local start-api
-
-# Invoke function directly
-sam local invoke MainFunction
+# Invoke the refresh function directly
+sam local invoke RefreshFunction
 ```
 
 ### Validate Template
@@ -118,21 +112,13 @@ npm run delete           # Delete CloudFormation stack
 
 **Method:** GET
 
-**Response:** JPEG image (1440x2560, grayscale) of the NYT front page. API Gateway decodes the
-Lambda's base64 body, so clients receive raw `image/jpeg` bytes.
-
-| Status | Meaning |
-|---|---|
-| `200` | Image returned. `X-NYT-Date` header says which edition was served. |
-| `503` | The cache is empty and no scan is available for today or the previous 2 days; retry after `Retry-After` seconds. |
-| `500` | The cache is empty and the PDF was fetched but could not be rendered (see CloudWatch logs). |
-
-Through CloudFront the edition is reported in the `x-amz-meta-nyt-date` header instead of `X-NYT-Date`.
+**Response:** JPEG image (1440x2560, grayscale) of the NYT front page, served by CloudFront from S3.
+The `x-amz-meta-nyt-date` header says which edition is being served.
 
 NYT's CDN answers **HTTP 403** (not 404) for a day whose scan hasn't been uploaded yet — typically
 until ~01:00–01:30 America/New_York. The handler treats any non-2xx / non-PDF response as "not
 available" and falls back to the previous day, so the cache keeps yesterday's page until today's
-is published and the endpoint stays up across midnight.
+is published and the site stays up across midnight.
 
 ### Example Usage
 
@@ -184,7 +170,7 @@ View Lambda logs:
 npm run logs
 
 # View logs in AWS CloudWatch Console
-aws logs tail /aws/lambda/daily-nyt-main --follow
+aws logs tail /aws/lambda/daily-nyt-refresh --follow
 ```
 
 ## Migration from Serverless Framework

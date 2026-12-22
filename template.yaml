@@ -19,7 +19,7 @@ Conditions:
 
 Globals:
   Function:
-    Timeout: 30
+    Timeout: 60
     MemorySize: 512
     Runtime: python3.12
     Architectures:
@@ -150,18 +150,6 @@ Resources:
           # Managed policy "SimpleCORS": Access-Control-Allow-Origin: *
           ResponseHeadersPolicyId: 60669652-455b-4ae9-85a4-c4c02393f86c
 
-  # API Gateway
-  DailyNYTApi:
-    Type: AWS::Serverless::Api
-    Properties:
-      StageName: prod
-      BinaryMediaTypes:
-        - '*~1*'  # Represents */* in API Gateway
-      Cors:
-        AllowMethods: "'GET,OPTIONS'"
-        AllowHeaders: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
-        AllowOrigin: "'*'"
-
   # Scheduled: renders the newest front page into S3 once it has been published
   RefreshFunction:
     Type: AWS::Serverless::Function
@@ -170,7 +158,6 @@ Resources:
       CodeUri: src/
       Handler: handler.refresh
       Role: !GetAtt NYTIAMRole.Arn
-      Timeout: 60
       Layers:
         - !Ref PopplerLayer
       Events:
@@ -183,32 +170,7 @@ Resources:
         Application: daily-nyt
         Environment: prod
 
-  # Lambda Function (API): serves the cached JPEG
-  MainFunction:
-    Type: AWS::Serverless::Function
-    Properties:
-      FunctionName: daily-nyt-main
-      CodeUri: src/
-      Handler: handler.main
-      Role: !GetAtt NYTIAMRole.Arn
-      Layers:
-        - !Ref PopplerLayer
-      Events:
-        GetNYT:
-          Type: Api
-          Properties:
-            RestApiId: !Ref DailyNYTApi
-            Path: /
-            Method: get
-      Tags:
-        Application: daily-nyt
-        Environment: prod
-
 Outputs:
-  ApiUrl:
-    Description: "API Gateway endpoint URL for Prod stage"
-    Value: !Sub "https://${DailyNYTApi}.execute-api.${AWS::Region}.amazonaws.com/prod/"
-
   CacheDistributionDomain:
     Description: "CloudFront domain serving the cached front page"
     Value: !GetAtt CacheDistribution.DomainName
@@ -218,8 +180,8 @@ Outputs:
     Value: !Ref CacheBucket
 
   FunctionArn:
-    Description: "Lambda Function ARN"
-    Value: !GetAtt MainFunction.Arn
+    Description: "Refresh Lambda Function ARN"
+    Value: !GetAtt RefreshFunction.Arn
 
   FunctionIamRole:
     Description: "IAM Role ARN for Lambda Function"

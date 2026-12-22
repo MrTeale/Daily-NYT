@@ -75,19 +75,19 @@ jobs:
       - name: Get Stack Outputs
         id: stack-outputs
         run: |
-          API_URL=$(aws cloudformation describe-stacks \
+          CDN_DOMAIN=$(aws cloudformation describe-stacks \
             --stack-name daily-nyt-prod \
-            --query 'Stacks[0].Outputs[?OutputKey==`ApiUrl`].OutputValue' \
+            --query 'Stacks[0].Outputs[?OutputKey==`CacheDistributionDomain`].OutputValue' \
             --output text \
             --region ${{ env.AWS_REGION }})
-          echo "api-url=$API_URL" >> $GITHUB_OUTPUT
+          echo "cdn-domain=$CDN_DOMAIN" >> $GITHUB_OUTPUT
 
-      - name: Smoke test deployed API
+      - name: Smoke test deployed site
         run: |
-          for url in "${{ steps.stack-outputs.outputs.api-url }}" "https://nyt.lachlanteale.com/"; do
+          for url in "https://${{ steps.stack-outputs.outputs.cdn-domain }}/" "https://nyt.lachlanteale.com/"; do
             echo "GET $url"
             status=$(curl -sS -o /dev/null -D headers.txt -w '%{http_code}' "$url")
-            grep -i '^content-type\|^x-nyt-date\|^cache-control' headers.txt || true
+            grep -i '^content-type\|^x-amz-meta-nyt-date\|^cache-control' headers.txt || true
             if [ "$status" != "200" ] || ! grep -qi '^content-type: image/jpeg' headers.txt; then
               echo "::error::Smoke test failed for $url (HTTP $status)"
               exit 1
@@ -98,7 +98,7 @@ jobs:
         run: |
           echo "### Deployment Successful! :rocket:" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "**API Endpoint:** ${{ steps.stack-outputs.outputs.api-url }}" >> $GITHUB_STEP_SUMMARY
+          echo "**CloudFront Domain:** ${{ steps.stack-outputs.outputs.cdn-domain }}" >> $GITHUB_STEP_SUMMARY
           echo "**Custom Domain:** https://nyt.lachlanteale.com/" >> $GITHUB_STEP_SUMMARY
           echo "**Region:** ${{ env.AWS_REGION }}" >> $GITHUB_STEP_SUMMARY
           echo "**Stack Name:** daily-nyt-prod" >> $GITHUB_STEP_SUMMARY

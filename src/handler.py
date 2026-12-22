@@ -1,9 +1,7 @@
-import base64
 import json
 import logging
 import os
 import time
-import traceback
 from datetime import datetime, timedelta
 from io import BytesIO
 from zoneinfo import ZoneInfo
@@ -12,7 +10,6 @@ import boto3
 import requests
 from botocore.exceptions import ClientError
 from pdf2image import convert_from_bytes
-from pdf2image.exceptions import PDFPageCountError, PDFSyntaxError, PDFInfoNotInstalledError
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -22,7 +19,7 @@ NYT_URL = "https://static01.nyt.com/images/{y}/{m}/{d}/nytfrontpage/scan.pdf"
 # How many days back to look when today's scan hasn't been published yet.
 # (NYT typically uploads the new day's scan ~01:00-01:30 ET.)
 MAX_LOOKBACK_DAYS = 2
-# (connect, read) seconds per attempt. Lambda timeout is 30 s total and rendering
+# (connect, read) seconds per attempt. Lambda timeout is 60 s total and rendering
 # takes ~2.5 s, so all fetch attempts together must stay well under that.
 REQUEST_TIMEOUT = (3, 10)
 FETCH_BUDGET_SECONDS = 20
@@ -41,18 +38,6 @@ s3 = boto3.client("s3")
 
 class ScanNotAvailable(Exception):
     """The front-page scan for a given date is not (yet) available."""
-
-
-def _response(status, body, content_type, extra_headers=None, is_base64=False):
-    headers = {"Content-Type": content_type, "Access-Control-Allow-Origin": "*"}
-    if extra_headers:
-        headers.update(extra_headers)
-    return {
-        "statusCode": status,
-        "headers": headers,
-        "body": body,
-        "isBase64Encoded": is_base64,
-    }
 
 
 def get_pdf_scan(date_value):
@@ -147,17 +132,6 @@ def cached_date():
     return head.get("Metadata", {}).get(DATE_META)
 
 
-def read_cache():
-    """Return (jpeg_bytes, date) from the cache, or None if nothing is cached."""
-    try:
-        cached = s3.get_object(Bucket=CACHE_BUCKET, Key=CACHE_KEY)
-    except ClientError as error:
-        if _is_missing(error):
-            return None
-        raise
-    return cached["Body"].read(), cached.get("Metadata", {}).get(DATE_META, "")
-
-
 def write_cache(jpeg, date):
     s3.put_object(
         Bucket=CACHE_BUCKET,
@@ -197,72 +171,10 @@ def refresh(event, context):
     return {"updated": True, "date": date}
 
 
-def _image_response(jpeg, date):
-    return _response(
-        200,
-        base64.b64encode(jpeg).decode("ascii"),
-        "image/jpeg",
-        {
-            "Cache-Control": CACHE_CONTROL,
-            # Which edition was actually served (today vs. a fallback day).
-            "X-NYT-Date": date,
-        },
-        is_base64=True,
-    )
-
-
-def main(event, context):
-    """API Gateway entry point: serve the cached JPEG, rendering only if the cache is empty."""
-    if CACHE_BUCKET:
-        try:
-            cached = read_cache()
-        except ClientError as exc:
-            logger.warning(json.dumps({"event": "cache_read_failed", "error": repr(exc)}))
-            cached = None
-        if cached:
-            jpeg, date = cached
-            logger.info(json.dumps({"event": "served", "date": date, "source": "cache", "jpeg_bytes": len(jpeg)}))
-            return _image_response(jpeg, date)
-
-    now = datetime.now(NYT_TZ)
-
-    try:
-        day, pdf_scan = fetch_latest_scan(now)
-    except ScanNotAvailable as exc:
-        logger.error(json.dumps({"event": "no_scan_available", "reason": str(exc)}))
-        return _response(
-            503,
-            "NYT front page not available yet, try again shortly",
-            "text/plain",
-            {"Retry-After": "900", "Cache-Control": "no-store"},
-        )
-
-    try:
-        jpeg = render_jpeg(pdf_scan)
-    except (PDFPageCountError, PDFSyntaxError, PDFInfoNotInstalledError, OSError, IndexError, ValueError) as exc:
-        logger.error(json.dumps({"event": "render_failed", "date": str(day.date()),
-                                 "error": repr(exc), "traceback": traceback.format_exc()}))
-        return _response(
-            500,
-            json.dumps({"error": "Failed to convert NYT front page", "date": str(day.date())}),
-            "application/json",
-            {"Cache-Control": "no-store"},
-        )
-
-    date = str(day.date())
-    if CACHE_BUCKET:
-        try:
-            write_cache(jpeg, date)
-        except ClientError as exc:
-            logger.warning(json.dumps({"event": "cache_write_failed", "error": repr(exc)}))
-
-    fallback_days = (now.date() - day.date()).days
-    logger.info(json.dumps({"event": "served", "date": date, "source": "live",
-                            "fallback_days": fallback_days, "jpeg_bytes": len(jpeg)}))
-    return _image_response(jpeg, date)
-
-
 if __name__ == "__main__":
+    # Local run: fetch and render the newest front page and write it next to this file.
     logging.basicConfig(level=logging.INFO)
-    r = main({}, None)
-    print(r["statusCode"], {k: v for k, v in r["headers"].items()})
+    day, pdf = fetch_latest_scan(datetime.now(NYT_TZ))
+    with open("frontpage.jpg", "wb") as output:
+        output.write(render_jpeg(pdf))
+    print(day.date())
