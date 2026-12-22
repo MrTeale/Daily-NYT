@@ -1,13 +1,16 @@
 import base64
 import json
 import logging
+import os
 import time
 import traceback
 from datetime import datetime, timedelta
 from io import BytesIO
 from zoneinfo import ZoneInfo
 
+import boto3
 import requests
+from botocore.exceptions import ClientError
 from pdf2image import convert_from_bytes
 from pdf2image.exceptions import PDFPageCountError, PDFSyntaxError, PDFInfoNotInstalledError
 
@@ -23,6 +26,17 @@ MAX_LOOKBACK_DAYS = 2
 # takes ~2.5 s, so all fetch attempts together must stay well under that.
 REQUEST_TIMEOUT = (3, 10)
 FETCH_BUDGET_SECONDS = 20
+
+# The rendered JPEG lives in S3 and is served by CloudFront. A scheduled
+# invocation of `refresh` keeps it up to date; nothing is rendered per request.
+CACHE_BUCKET = os.environ.get("CACHE_BUCKET")
+CACHE_KEY = "frontpage.jpg"
+# A given day's page rarely changes; let browsers/CloudFront cache it for 15 min.
+CACHE_CONTROL = "public, max-age=900"
+# S3 user-metadata key recording which edition (YYYY-MM-DD) the cached JPEG is.
+DATE_META = "nyt-date"
+
+s3 = boto3.client("s3")
 
 
 class ScanNotAvailable(Exception):
@@ -79,14 +93,21 @@ def get_pdf_scan(date_value):
     return content
 
 
-def fetch_latest_scan(now):
-    """Try today, then previous days, returning (date, pdf_bytes)."""
+def fetch_latest_scan(now, cached_date=None):
+    """Try today, then previous days, returning (date, pdf_bytes).
+
+    If `cached_date` (YYYY-MM-DD) is given, stop as soon as the search reaches
+    an edition that is already cached and return (date, None): there is nothing
+    newer to fetch.
+    """
     deadline = time.monotonic() + FETCH_BUDGET_SECONDS
     for days_back in range(MAX_LOOKBACK_DAYS + 1):
         if time.monotonic() > deadline:
             logger.warning(json.dumps({"event": "fetch_budget_exhausted", "days_tried": days_back}))
             break
         day = now - timedelta(days=days_back)
+        if cached_date and str(day.date()) <= cached_date:
+            return day, None
         try:
             return day, get_pdf_scan(day)
         except ScanNotAvailable as exc:
@@ -111,7 +132,98 @@ def render_jpeg(pdf_scan):
     return buf.getvalue()
 
 
+def _is_missing(error):
+    return error.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound")
+
+
+def cached_date():
+    """Edition (YYYY-MM-DD) of the cached JPEG, or None if nothing is cached."""
+    try:
+        head = s3.head_object(Bucket=CACHE_BUCKET, Key=CACHE_KEY)
+    except ClientError as error:
+        if _is_missing(error):
+            return None
+        raise
+    return head.get("Metadata", {}).get(DATE_META)
+
+
+def read_cache():
+    """Return (jpeg_bytes, date) from the cache, or None if nothing is cached."""
+    try:
+        cached = s3.get_object(Bucket=CACHE_BUCKET, Key=CACHE_KEY)
+    except ClientError as error:
+        if _is_missing(error):
+            return None
+        raise
+    return cached["Body"].read(), cached.get("Metadata", {}).get(DATE_META, "")
+
+
+def write_cache(jpeg, date):
+    s3.put_object(
+        Bucket=CACHE_BUCKET,
+        Key=CACHE_KEY,
+        Body=jpeg,
+        ContentType="image/jpeg",
+        CacheControl=CACHE_CONTROL,
+        Metadata={DATE_META: date},
+    )
+
+
+def refresh(event, context):
+    """Scheduled entry point: cache the newest front page if it isn't cached yet.
+
+    Runs every 15 minutes. Once the newest available edition is in the cache
+    each run is a single S3 HEAD (plus one NYT request for today's scan while
+    that hasn't been published yet).
+    """
+    now = datetime.now(NYT_TZ)
+    cached = cached_date()
+
+    try:
+        day, pdf_scan = fetch_latest_scan(now, cached)
+    except ScanNotAvailable as exc:
+        # Nothing newer could be fetched; whatever is cached keeps being served.
+        logger.error(json.dumps({"event": "no_scan_available", "reason": str(exc), "cached": cached}))
+        raise
+
+    if pdf_scan is None:
+        logger.info(json.dumps({"event": "cache_up_to_date", "date": cached}))
+        return {"updated": False, "date": cached}
+
+    date = str(day.date())
+    jpeg = render_jpeg(pdf_scan)
+    write_cache(jpeg, date)
+    logger.info(json.dumps({"event": "cached", "date": date, "previous": cached, "jpeg_bytes": len(jpeg)}))
+    return {"updated": True, "date": date}
+
+
+def _image_response(jpeg, date):
+    return _response(
+        200,
+        base64.b64encode(jpeg).decode("ascii"),
+        "image/jpeg",
+        {
+            "Cache-Control": CACHE_CONTROL,
+            # Which edition was actually served (today vs. a fallback day).
+            "X-NYT-Date": date,
+        },
+        is_base64=True,
+    )
+
+
 def main(event, context):
+    """API Gateway entry point: serve the cached JPEG, rendering only if the cache is empty."""
+    if CACHE_BUCKET:
+        try:
+            cached = read_cache()
+        except ClientError as exc:
+            logger.warning(json.dumps({"event": "cache_read_failed", "error": repr(exc)}))
+            cached = None
+        if cached:
+            jpeg, date = cached
+            logger.info(json.dumps({"event": "served", "date": date, "source": "cache", "jpeg_bytes": len(jpeg)}))
+            return _image_response(jpeg, date)
+
     now = datetime.now(NYT_TZ)
 
     try:
@@ -137,21 +249,17 @@ def main(event, context):
             {"Cache-Control": "no-store"},
         )
 
+    date = str(day.date())
+    if CACHE_BUCKET:
+        try:
+            write_cache(jpeg, date)
+        except ClientError as exc:
+            logger.warning(json.dumps({"event": "cache_write_failed", "error": repr(exc)}))
+
     fallback_days = (now.date() - day.date()).days
-    logger.info(json.dumps({"event": "served", "date": str(day.date()),
+    logger.info(json.dumps({"event": "served", "date": date, "source": "live",
                             "fallback_days": fallback_days, "jpeg_bytes": len(jpeg)}))
-    return _response(
-        200,
-        base64.b64encode(jpeg).decode("ascii"),
-        "image/jpeg",
-        {
-            # A given day's page rarely changes; let browsers/CloudFront cache it for 30 min.
-            "Cache-Control": "public, max-age=1800",
-            # Which edition was actually served (today vs. a fallback day).
-            "X-NYT-Date": str(day.date()),
-        },
-        is_base64=True,
-    )
+    return _image_response(jpeg, date)
 
 
 if __name__ == "__main__":
