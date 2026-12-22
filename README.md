@@ -4,9 +4,20 @@ A serverless application that fetches and converts the New York Times front page
 
 ## Architecture
 
+The front page is rendered once when it is published and cached, so a request never waits on NYT or on a PDF render.
+
+1. A scheduled Lambda (`handler.refresh`) runs every 15 minutes. If the newest available edition is not in the cache yet, it fetches the PDF, converts it to JPEG and writes it to S3. Once that edition is cached, each run is a single S3 `HEAD` and exits.
+2. CloudFront serves the JPEG from S3.
+3. The original API Gateway endpoint (`handler.main`) still works. It returns the cached JPEG from S3 and only renders one itself if the cache is empty.
+
+If NYT is slow or unavailable, the last good front page keeps being served.
+
 This application uses:
 - **AWS Lambda** (Python 3.12) - Fetches NYT front page PDF and converts to JPEG
-- **API Gateway** - REST API endpoint for accessing the Lambda function
+- **EventBridge schedule** - Runs the refresh Lambda every 15 minutes
+- **S3** - Holds the cached JPEG (`frontpage.jpg`)
+- **CloudFront** - Serves the cached JPEG
+- **API Gateway** - REST API endpoint that serves the same cached JPEG
 - **Lambda Layer** - Poppler library for PDF processing
 - **Custom Domain** - nyt.lachlanteale.com
 
@@ -31,7 +42,7 @@ pip install -r requirements-dev.txt   # runtime deps (src/requirements.txt) + py
 pytest -q
 ```
 
-The tests mock the NYT HTTP calls and the PDF render, so no Poppler install is needed locally.
+The tests mock the NYT HTTP calls, the PDF render and S3, so no Poppler install or AWS credentials are needed locally.
 
 ### Build the Application
 
@@ -113,12 +124,15 @@ Lambda's base64 body, so clients receive raw `image/jpeg` bytes.
 | Status | Meaning |
 |---|---|
 | `200` | Image returned. `X-NYT-Date` header says which edition was served. |
-| `503` | No scan available for today or the previous 2 days; retry after `Retry-After` seconds. |
-| `500` | The PDF was fetched but could not be rendered (see CloudWatch logs). |
+| `503` | The cache is empty and no scan is available for today or the previous 2 days; retry after `Retry-After` seconds. |
+| `500` | The cache is empty and the PDF was fetched but could not be rendered (see CloudWatch logs). |
+
+Through CloudFront the edition is reported in the `x-amz-meta-nyt-date` header instead of `X-NYT-Date`.
 
 NYT's CDN answers **HTTP 403** (not 404) for a day whose scan hasn't been uploaded yet — typically
 until ~01:00–01:30 America/New_York. The handler treats any non-2xx / non-PDF response as "not
-available" and falls back to the previous day, so the endpoint stays up across midnight.
+available" and falls back to the previous day, so the cache keeps yesterday's page until today's
+is published and the endpoint stays up across midnight.
 
 ### Example Usage
 
@@ -149,14 +163,13 @@ Daily-NYT/
 
 ### Custom Domain Setup
 
-To use a custom domain, you need to:
+`nyt.lachlanteale.com` is attached to the CloudFront distribution through the `CertificateArn` parameter in `samconfig.toml` (an ACM certificate in `us-east-1`). Deploying without it creates the distribution with no custom domain.
 
-1. Have an ACM certificate in the same region as your API
-2. Configure the following parameters in `template.yaml`:
-   - `DomainCertificateArn` - ARN of your ACM certificate
-   - `HostedZoneId` - Route53 Hosted Zone ID
+To attach a domain to a new distribution:
 
-Or update the template to remove the custom domain configuration.
+1. Deploy once without `CertificateArn` and note the `CacheDistributionDomain` output.
+2. Point the DNS record for the domain at that output. CloudFront refuses to attach a name whose DNS still points at another distribution.
+3. Deploy again with `CertificateArn` set.
 
 ### Environment Variables
 

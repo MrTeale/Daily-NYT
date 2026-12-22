@@ -2,6 +2,21 @@ AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
 Description: Daily NYT - Serverless application to fetch and convert NYT front page
 
+Parameters:
+  DomainName:
+    Type: String
+    Default: nyt.lachlanteale.com
+    Description: Custom domain name for the front page
+  CertificateArn:
+    Type: String
+    Default: ''
+    Description: >-
+      ACM certificate ARN (us-east-1) for DomainName. Leave empty to deploy the
+      CloudFront distribution without the custom domain attached.
+
+Conditions:
+  UseCustomDomain: !Not [!Equals [!Ref CertificateArn, '']]
+
 Globals:
   Function:
     Timeout: 30
@@ -12,6 +27,7 @@ Globals:
     Environment:
       Variables:
         STAGE: prod
+        CACHE_BUCKET: !Ref CacheBucket
 
 Resources:
   # Lambda Layer for Poppler PDF library
@@ -51,6 +67,88 @@ Resources:
                   - logs:PutLogEvents
                 Resource:
                   - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/*:*:*'
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource:
+                  - !Sub '${CacheBucket.Arn}/*'
+              - Effect: Allow
+                Action:
+                  - s3:ListBucket
+                Resource:
+                  - !GetAtt CacheBucket.Arn
+
+  # Holds the rendered JPEG. Private: only CloudFront can read it.
+  CacheBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  CacheBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref CacheBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub '${CacheBucket.Arn}/*'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub 'arn:aws:cloudfront::${AWS::AccountId}:distribution/${CacheDistribution}'
+
+  CacheOriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${AWS::StackName}-cache'
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  # Serves the cached JPEG at the root path
+  CacheDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub '${AWS::StackName} cached front page'
+        DefaultRootObject: frontpage.jpg
+        HttpVersion: http2and3
+        Aliases: !If
+          - UseCustomDomain
+          - - !Ref DomainName
+          - !Ref AWS::NoValue
+        ViewerCertificate: !If
+          - UseCustomDomain
+          - AcmCertificateArn: !Ref CertificateArn
+            SslSupportMethod: sni-only
+            MinimumProtocolVersion: TLSv1.2_2021
+          - CloudFrontDefaultCertificate: true
+        Origins:
+          - Id: cache-bucket
+            DomainName: !GetAtt CacheBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt CacheOriginAccessControl.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+        DefaultCacheBehavior:
+          TargetOriginId: cache-bucket
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods:
+            - GET
+            - HEAD
+          # Managed policy "CachingOptimized": honours the Cache-Control set on the S3 object
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+          # Managed policy "SimpleCORS": Access-Control-Allow-Origin: *
+          ResponseHeadersPolicyId: 60669652-455b-4ae9-85a4-c4c02393f86c
 
   # API Gateway
   DailyNYTApi:
@@ -64,7 +162,28 @@ Resources:
         AllowHeaders: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
         AllowOrigin: "'*'"
 
-  # Lambda Function
+  # Scheduled: renders the newest front page into S3 once it has been published
+  RefreshFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: daily-nyt-refresh
+      CodeUri: src/
+      Handler: handler.refresh
+      Role: !GetAtt NYTIAMRole.Arn
+      Timeout: 60
+      Layers:
+        - !Ref PopplerLayer
+      Events:
+        RefreshSchedule:
+          Type: Schedule
+          Properties:
+            Schedule: rate(15 minutes)
+            Description: Cache the newest NYT front page
+      Tags:
+        Application: daily-nyt
+        Environment: prod
+
+  # Lambda Function (API): serves the cached JPEG
   MainFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -89,6 +208,14 @@ Outputs:
   ApiUrl:
     Description: "API Gateway endpoint URL for Prod stage"
     Value: !Sub "https://${DailyNYTApi}.execute-api.${AWS::Region}.amazonaws.com/prod/"
+
+  CacheDistributionDomain:
+    Description: "CloudFront domain serving the cached front page"
+    Value: !GetAtt CacheDistribution.DomainName
+
+  CacheBucketName:
+    Description: "S3 bucket holding the cached front page"
+    Value: !Ref CacheBucket
 
   FunctionArn:
     Description: "Lambda Function ARN"

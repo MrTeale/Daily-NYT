@@ -1,3 +1,5 @@
 # Local development / CI test dependencies (runtime deps live in src/requirements.txt)
 -r src/requirements.txt
+# boto3 is provided by the Lambda runtime, so it is only needed locally / in CI
+boto3
 pytest==8.3.4
