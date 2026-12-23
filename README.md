@@ -16,7 +16,7 @@ This application uses:
 - **S3** - Holds the cached JPEG (`frontpage.jpg`)
 - **CloudFront** - Serves the cached JPEG
 - **Lambda Layer** - Poppler library for PDF processing
-- **Custom Domain** - nyt.lachlanteale.com
+- **Custom Domain** - nyt.ljt.ai
 
 ## Prerequisites
 
@@ -108,7 +108,7 @@ npm run delete           # Delete CloudFormation stack
 
 ## API Endpoint
 
-**Production URL:** https://nyt.lachlanteale.com/
+**Production URL:** https://nyt.ljt.ai/
 
 **Method:** GET
 
@@ -123,7 +123,7 @@ is published and the site stays up across midnight.
 ### Example Usage
 
 ```bash
-curl -sS https://nyt.lachlanteale.com/ -o nyt_frontpage.jpg
+curl -sS https://nyt.ljt.ai/ -o nyt_frontpage.jpg
 ```
 
 ## Project Structure
@@ -149,7 +149,7 @@ Daily-NYT/
 
 ### Custom Domain Setup
 
-`nyt.lachlanteale.com` is attached to the CloudFront distribution through the `CertificateArn` parameter in `samconfig.toml` (an ACM certificate in `us-east-1`). Deploying without it creates the distribution with no custom domain.
+`nyt.ljt.ai` is attached to the CloudFront distribution through the `CertificateArn` parameter in `samconfig.toml` (an ACM certificate in `us-east-1`). Deploying without it creates the distribution with no custom domain.
 
 To attach a domain to a new distribution:
 

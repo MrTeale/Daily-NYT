@@ -18,7 +18,7 @@ resolve_s3 = true
 s3_prefix = "daily-nyt"
 region = "us-east-1"
 image_repositories = []
-parameter_overrides = "CertificateArn=\"arn:aws:acm:us-east-1:940015095749:certificate/07f643b1-b4f0-47c7-9326-8a9981dd6097\""
+parameter_overrides = "CertificateArn=\"arn:aws:acm:us-east-1:940015095749:certificate/61e774c1-e515-4fa7-8abd-f6dd3c185c46\""
 
 [default.package.parameters]
 resolve_s3 = true
@@ -40,4 +40,4 @@ region = "us-east-1"
 capabilities = "CAPABILITY_IAM CAPABILITY_NAMED_IAM"
 confirm_changeset = false
 resolve_s3 = true
-parameter_overrides = "CertificateArn=\"arn:aws:acm:us-east-1:940015095749:certificate/07f643b1-b4f0-47c7-9326-8a9981dd6097\""
+parameter_overrides = "CertificateArn=\"arn:aws:acm:us-east-1:940015095749:certificate/61e774c1-e515-4fa7-8abd-f6dd3c185c46\""
