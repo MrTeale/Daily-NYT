@@ -5,7 +5,7 @@ Description: Daily NYT - Serverless application to fetch and convert NYT front p
 Parameters:
   DomainName:
     Type: String
-    Default: nyt.lachlanteale.com
+    Default: nyt.ljt.ai
     Description: Custom domain name for the front page
   CertificateArn:
     Type: String

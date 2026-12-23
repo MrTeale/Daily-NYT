@@ -84,7 +84,7 @@ jobs:
 
       - name: Smoke test deployed site
         run: |
-          for url in "https://${{ steps.stack-outputs.outputs.cdn-domain }}/" "https://nyt.lachlanteale.com/"; do
+          for url in "https://${{ steps.stack-outputs.outputs.cdn-domain }}/" "https://nyt.ljt.ai/"; do
             echo "GET $url"
             status=$(curl -sS -o /dev/null -D headers.txt -w '%{http_code}' "$url")
             grep -i '^content-type\|^x-amz-meta-nyt-date\|^cache-control' headers.txt || true
@@ -99,6 +99,6 @@ jobs:
           echo "### Deployment Successful! :rocket:" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "**CloudFront Domain:** ${{ steps.stack-outputs.outputs.cdn-domain }}" >> $GITHUB_STEP_SUMMARY
-          echo "**Custom Domain:** https://nyt.lachlanteale.com/" >> $GITHUB_STEP_SUMMARY
+          echo "**Custom Domain:** https://nyt.ljt.ai/" >> $GITHUB_STEP_SUMMARY
           echo "**Region:** ${{ env.AWS_REGION }}" >> $GITHUB_STEP_SUMMARY
           echo "**Stack Name:** daily-nyt-prod" >> $GITHUB_STEP_SUMMARY
